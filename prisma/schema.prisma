@@ -1,0 +1,1163 @@
+// prisma/schema.prisma
+// AI Virtual Office - Database Schema
+// Local development / tests: SQLite (runnable without Docker/PostgreSQL).
+// Notes for SQLite compatibility:
+//   - Enum types are stored as String (production PostgreSQL schema uses
+//     native enums in schema.postgresql.prisma).
+//   - JSON fields are stored as String (application parses/serializes).
+//   - IDs are TEXT generated via lower(hex(randomblob(16))).
+// Production: use prisma/schema.postgresql.prisma (PostgreSQL + pgvector).
+// Switch: copy the production schema over schema.prisma, then `prisma generate`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// 7.1 Identity & Access Management
+// ---------------------------------------------------------------------------
+model User {
+  id             String   @id @unique
+  email          String   @unique
+  username       String   @unique
+  passwordHash   String
+  fullName       String
+  avatarUrl      String?
+  status         String   @default("Active")
+  lastLoginAt    DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  userRoles           UserRole[]           @relation("UserUserRoles")
+  departmentMembers   DepartmentMember[]   @relation("UserDepartmentMembers")
+  createdTasks        Task[]               @relation("TaskCreator")
+  assignedTasks       Task[]               @relation("TaskAssignedUser")
+  uploadedFiles       File[]               @relation("UserUploadedFiles")
+  ownedDocuments      Document[]           @relation("UserOwnedDocuments")
+  documentVersions    DocumentVersion[]    @relation("UserDocumentVersions")
+  dossiers            Dossier[]            @relation("UserDossiers")
+  calendarEvents      CalendarEvent[]      @relation("UserCalendarEvents")
+  approvedReports     Report[]             @relation("UserApprovedReports")
+  publishingRecords   PublishingRecord[]   @relation("UserPublishingRecords")
+  correspondenceAssignments CorrespondenceAssignment[] @relation("UserCorrespondenceAssignments")
+  approvedDrafts      AdministrativeDraft[] @relation("UserApprovedDrafts")
+  taskCommentsAsUser  TaskComment[]        @relation("UserTaskComments")
+  approvalRequestsAsRequester ApprovalRequest[] @relation("ApprovalRequester")
+  approvalRequestsAsResolver ApprovalRequest[] @relation("ApprovalResolver")
+  approvalDecisions ApprovalDecision[] @relation("ApprovalDecisions")
+  reconciliationJobs ReconciliationJob[] @relation("UserReconciliationJobs")
+  reconciliationReviews ReconciliationResult[] @relation("UserReconciliationReviews")
+  dossierStatusHistoryAsUser DossierStatusHistory[] @relation("UserDossierStatusHistory")
+
+
+  @@index([email])
+  @@index([username])
+  @@index([status])
+}
+
+model Role {
+  id          String   @id @unique
+  name        String
+  code        String   @unique
+  description String?
+  isSystemRole Boolean @default(false)
+
+  userRoles   UserRole[]   @relation("RoleUserRoles")
+  rolePerms   RolePermission[] @relation("RoleRolePermissions")
+
+  @@index([code])
+  @@index([isSystemRole])
+}
+
+model Permission {
+  id          String   @id @unique
+  code        String   @unique
+  resource    String
+  action      String
+  description String?
+
+  rolePerms RolePermission[] @relation("PermissionRolePermissions")
+
+  @@index([code])
+  @@index([resource, action])
+}
+
+model UserRole {
+  id         String   @id @unique
+  userId     String
+  roleId     String
+  departmentId String?
+  assignedAt DateTime @default(now())
+
+  user     User     @relation("UserUserRoles", fields: [userId], references: [id], onDelete: Cascade)
+  role     Role     @relation("RoleUserRoles", fields: [roleId], references: [id], onDelete: Cascade)
+  department Department? @relation("DepartmentUserRoles", fields: [departmentId], references: [id])
+
+  @@index([userId])
+  @@index([roleId])
+  @@index([departmentId])
+  @@unique([userId, roleId, departmentId])
+}
+
+model RolePermission {
+  id           String   @id @unique
+  roleId       String
+  permissionId String
+  grantedAt    DateTime @default(now())
+
+  role        Role        @relation("RoleRolePermissions", fields: [roleId], references: [id], onDelete: Cascade)
+  permission  Permission  @relation("PermissionRolePermissions", fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+}
+
+// ---------------------------------------------------------------------------
+// Departments
+// ---------------------------------------------------------------------------
+model Department {
+  id             String   @id @unique
+  code           String   @unique
+  name           String
+  description    String?
+  managerAgentId String?
+  status         String   @default("Active")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  members             DepartmentMember[]   @relation("DepartmentMembers")
+  agents              Agent[]              @relation("DepartmentAgents")
+  tasks               Task[]               @relation("DepartmentTasks")
+  documents           Document[]           @relation("DepartmentDocuments")
+  dossiers            Dossier[]            @relation("DepartmentDossiers")
+  correspondence      Correspondence[]     @relation("DepartmentCorrespondence")
+  calendarEvents      CalendarEvent[]      @relation("DepartmentCalendarEvents")
+  reports             Report[]             @relation("DepartmentReports")
+  knowledgeSources    KnowledgeSource[]    @relation("DepartmentKnowledgeSources")
+  userRoles           UserRole[]           @relation("DepartmentUserRoles")
+  files               File[]               @relation("DepartmentFiles")
+  youthActivities     YouthActivity[]      @relation("DepartmentYouthActivities")
+  campaigns           CommunicationCampaign[] @relation("DepartmentCampaigns")
+  subjectLists        SubjectList[]        @relation("DepartmentSubjectLists")
+  agentMemories       AgentMemory[]        @relation("AgentMemories")
+  approvalRequests    ApprovalRequest[]    @relation("DepartmentApprovalRequests")
+
+  @@index([code])
+  @@index([status])
+}
+
+model DepartmentMember {
+  id         String   @id @unique
+  departmentId String
+  userId     String?
+  agentId    String?
+  position   String
+  joinedAt   DateTime @default(now())
+
+  department Department @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: Cascade)
+  user       User?    @relation("UserDepartmentMembers", fields: [userId], references: [id], onDelete: SetNull)
+  agent      Agent?   @relation("AgentDepartmentMembers", fields: [agentId], references: [id], onDelete: SetNull)
+
+  @@index([departmentId])
+  @@index([userId])
+  @@index([agentId])
+}
+
+// ---------------------------------------------------------------------------
+// 7.2 AI Agent Management
+// ---------------------------------------------------------------------------
+model Agent {
+  id             String   @id @unique
+  agentCode      String   @unique
+  displayName    String
+  departmentId   String?
+  roleTitle      String
+  systemPrompt   String?
+  modelProviderId String?
+  modelName      String?
+  temperature    Float    @default(0.7)
+  maxTokens      Int      @default(4000)
+  status         String   @default("Idle")
+  isEnabled      Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  department     Department?   @relation("DepartmentAgents", fields: [departmentId], references: [id])
+  modelProvider  AgentModelProvider? @relation("AgentModelProviders", fields: [modelProviderId], references: [id])
+  permissions    AgentPermission[] @relation("AgentPermissions")
+  sessions       AgentSession[] @relation("AgentSessions")
+  memories       AgentMemory[] @relation("AgentMemories")
+  assignedTasks  Task[] @relation("AgentAssignedTasks")
+  departmentMembers DepartmentMember[] @relation("AgentDepartmentMembers")
+  sentMessages   AgentMessage[] @relation("SentMessages")
+  receivedMessages AgentMessage[] @relation("ReceivedMessages")
+  aiUsage        AiUsageRecord[] @relation("AgentAiUsage")
+  drafts         AdministrativeDraft[] @relation("AgentDrafts")
+  ownedDocuments Document[]       @relation("AgentOwnedDocuments")
+  documentVersions DocumentVersion[] @relation("AgentDocumentVersions")
+  dossiers            Dossier[]            @relation("AgentDossiers")
+  correspondenceAssignments CorrespondenceAssignment[] @relation("AgentCorrespondenceAssignments")
+  reports             Report[]             @relation("AgentReports")
+  content             CommunicationContent[] @relation("AgentCommunicationContent")
+  taskCommentsAsAgent TaskComment[]        @relation("AgentTaskComments")
+  approvalRequestsByAgent ApprovalRequest[] @relation("AgentApprovalRequests")
+  uploadedFilesAgent File[] @relation("AgentUploadedFiles")
+  dossierStatusHistoryAsAgent DossierStatusHistory[] @relation("AgentDossierStatusHistory")
+
+
+  @@index([agentCode])
+  @@index([departmentId])
+  @@index([status])
+}
+
+model AgentPermission {
+  id           String   @id @unique
+  agentId      String
+  permissionCode String
+  scope        String   @default("department")
+  approvedBy   String?
+  createdAt    DateTime @default(now())
+
+  agent Agent @relation("AgentPermissions", fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@unique([agentId, permissionCode, scope])
+}
+
+model AgentSession {
+  id         String   @id @unique
+  agentId    String
+  taskId     String?
+  sessionState String   @default("{}")
+  startedAt  DateTime @default(now())
+  endedAt    DateTime?
+
+  agent   Agent  @relation("AgentSessions", fields: [agentId], references: [id], onDelete: Cascade)
+  task    Task?  @relation("AgentSessionTasks", fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([agentId])
+  @@index([taskId])
+}
+
+model AgentMemory {
+  id             String   @id @unique
+  agentId        String
+  departmentId   String?
+  memoryType     String
+  content        String
+  sourceReference String?
+  accessScope    String   @default("agent")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  agent     Agent      @relation("AgentMemories", fields: [agentId], references: [id], onDelete: Cascade)
+  department Department? @relation("AgentMemories", fields: [departmentId], references: [id])
+
+  @@index([agentId])
+  @@index([departmentId])
+  @@index([memoryType, accessScope])
+}
+
+model AgentModelProvider {
+  id             String   @id @unique
+  providerName   String
+  apiBaseUrl     String?
+  encryptedApiKey String?
+  modelName      String?
+  providerType   String
+  isActive       Boolean  @default(true)
+  configurationJson String?   @default("{}")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  agents Agent[] @relation("AgentModelProviders")
+
+  @@index([providerName])
+  @@index([isActive])
+}
+
+// ---------------------------------------------------------------------------
+// 7.3 Task & Workflow Management
+// ---------------------------------------------------------------------------
+model Task {
+  id                 String      @id @unique
+  title              String
+  description        String?
+  creatorUserId      String?
+  assignedAgentId    String?
+  assignedUserId     String?
+  departmentId       String
+  parentTaskId       String?
+  priority           String      @default("Medium")
+  status             String      @default("Draft")
+  dueAt              DateTime?
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  creator      User?      @relation("TaskCreator", fields: [creatorUserId], references: [id], onDelete: SetNull)
+  assignedAgent Agent?    @relation("AgentAssignedTasks", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  assignedUser  User?     @relation("TaskAssignedUser", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  department   Department @relation("DepartmentTasks", fields: [departmentId], references: [id])
+  parent       Task?      @relation("TaskParent", fields: [parentTaskId], references: [id], onDelete: SetNull)
+  subtasks     Task[]     @relation("TaskParent")
+  dependencies TaskDependency[] @relation("DependsOnTask")
+  dependenciesOf TaskDependency[] @relation("DependencyOfTask")
+  comments     TaskComment[] @relation("TaskComments")
+  attachments  TaskAttachment[] @relation("TaskAttachments")
+  deliverables TaskDeliverable[] @relation("TaskDeliverables")
+  events       TaskEvent[] @relation("TaskEvents")
+  aiUsage      AiUsageRecord[] @relation("TaskAiUsage")
+  agentSessions AgentSession[] @relation("AgentSessionTasks")
+  messages     AgentMessage[] @relation("TaskMessages")
+  approvalRequests ApprovalRequest[] @relation("TaskApprovalRequests")
+
+  @@index([departmentId])
+  @@index([assignedAgentId])
+  @@index([assignedUserId])
+  @@index([status])
+  @@index([priority])
+  @@index([dueAt])
+  @@index([parentTaskId])
+  @@index([creatorUserId])
+}
+
+model TaskDependency {
+  id               String   @id @unique
+  taskId           String
+  dependsOnTaskId  String
+  dependencyType   String   @default("blocks")
+
+  task           Task @relation("DependsOnTask", fields: [taskId], references: [id], onDelete: Cascade)
+  dependsOnTask  Task @relation("DependencyOfTask", fields: [dependsOnTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, dependsOnTaskId])
+  @@index([dependsOnTaskId])
+}
+
+model TaskComment {
+  id        String   @id @unique
+  taskId    String
+  authorUserId   String?
+  authorAgentId  String?
+  content   String
+  createdAt DateTime @default(now())
+
+  task    Task    @relation("TaskComments", fields: [taskId], references: [id], onDelete: Cascade)
+  authorUser   User?   @relation("UserTaskComments", fields: [authorUserId], references: [id], onDelete: SetNull)
+  authorAgent Agent? @relation("AgentTaskComments", fields: [authorAgentId], references: [id], onDelete: SetNull)
+
+  @@index([taskId])
+  @@index([createdAt])
+}
+
+model TaskAttachment {
+  id        String   @id @unique
+  taskId    String
+  fileId    String
+  attachmentType String @default("reference")
+
+  task  Task @relation("TaskAttachments", fields: [taskId], references: [id], onDelete: Cascade)
+  file  File @relation("FileTaskAttachments", fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([fileId])
+  @@unique([taskId, fileId])
+}
+
+model TaskDeliverable {
+  id          String   @id @unique
+  taskId      String
+  fileId      String
+  description String?
+  version     Int      @default(1)
+  reviewStatus String  @default("Pending")
+  createdAt   DateTime @default(now())
+
+  task  Task @relation("TaskDeliverables", fields: [taskId], references: [id], onDelete: Cascade)
+  file  File @relation("FileTaskDeliverables", fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([fileId])
+  @@index([reviewStatus])
+}
+
+model TaskEvent {
+  id         String   @id @unique
+  taskId     String
+  actorType  String
+  actorId    String
+  eventType  String
+  eventData  String?   @default("{}")
+  createdAt  DateTime @default(now())
+
+  task Task @relation("TaskEvents", fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@index([eventType])
+  @@index([createdAt])
+}
+
+model AgentMessage {
+  id            String   @id @unique
+  senderAgentId String?
+  receiverAgentId String?
+  taskId        String?
+  messageType   String   @default("TaskRequest")
+  content       String
+  status        String   @default("Sent")
+  createdAt     DateTime @default(now())
+
+  senderAgent   Agent?   @relation("SentMessages", fields: [senderAgentId], references: [id], onDelete: SetNull)
+  receiverAgent Agent?   @relation("ReceivedMessages", fields: [receiverAgentId], references: [id], onDelete: SetNull)
+  task          Task?    @relation("TaskMessages", fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([senderAgentId])
+  @@index([receiverAgentId])
+  @@index([taskId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// 7.4 Approval Management
+// ---------------------------------------------------------------------------
+model ApprovalRequest {
+  id                 String   @id @unique
+  title              String
+  description        String?
+  requesterAgentId   String?
+  requesterUserId    String?
+  departmentId       String?
+  taskId             String?
+  actionType         String
+  riskLevel          String   @default("Medium")
+  status             String   @default("Pending")
+  targetVersion      Int?
+  payloadHash        String?
+  submittedAt        DateTime @default(now())
+  resolvedAt         DateTime?
+  resolvedByUserId   String?
+
+  requesterAgent Agent?   @relation("AgentApprovalRequests", fields: [requesterAgentId], references: [id], onDelete: SetNull)
+  requesterUser  User?    @relation("ApprovalRequester", fields: [requesterUserId], references: [id], onDelete: SetNull)
+  department     Department? @relation("DepartmentApprovalRequests", fields: [departmentId], references: [id])
+  task           Task?    @relation("TaskApprovalRequests", fields: [taskId], references: [id], onDelete: SetNull)
+  resolvedBy     User?    @relation("ApprovalResolver", fields: [resolvedByUserId], references: [id], onDelete: SetNull)
+
+  decisions    ApprovalDecision[]
+  attachments  ApprovalAttachment[]
+
+  @@index([status])
+  @@index([actionType])
+  @@index([riskLevel])
+  @@index([submittedAt])
+  @@index([departmentId])
+}
+
+model ApprovalDecision {
+  id                String   @id @unique
+  approvalRequestId String
+  approverUserId    String
+  decision          String
+  comments          String?
+  approvedPayloadHash String?
+  createdAt         DateTime @default(now())
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  approverUser    User            @relation("ApprovalDecisions", fields: [approverUserId], references: [id])
+
+  @@index([approvalRequestId])
+  @@index([approverUserId])
+  @@index([decision])
+}
+
+model ApprovalAttachment {
+  id                String   @id @unique
+  approvalRequestId String
+  fileId            String
+
+  approvalRequest ApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  file              File            @relation("FileApprovalAttachments", fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([approvalRequestId, fileId])
+  @@index([approvalRequestId])
+  @@index([fileId])
+}
+
+// ---------------------------------------------------------------------------
+// 7.5 Document Management
+// ---------------------------------------------------------------------------
+model File {
+  id                 String   @id @unique
+  originalName       String
+  storedName         String
+  storageKey         String
+  mimeType           String
+  fileSize           Int
+  checksum           String
+  uploadedByUserId   String?
+  uploadedByAgentId  String?
+  departmentId       String?
+  accessScope        String   @default("department")
+  sensitivityLevel   String   @default("Internal")
+  createdAt          DateTime @default(now())
+
+  uploadedByUser   User?       @relation("UserUploadedFiles", fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+  uploadedByAgent  Agent?      @relation("AgentUploadedFiles", fields: [uploadedByAgentId], references: [id], onDelete: SetNull)
+  department       Department? @relation("DepartmentFiles", fields: [departmentId], references: [id])
+
+  taskAttachments   TaskAttachment[]   @relation("FileTaskAttachments")
+  taskDeliverables  TaskDeliverable[]  @relation("FileTaskDeliverables")
+  approvalAttachments ApprovalAttachment[] @relation("FileApprovalAttachments")
+  documentVersions  DocumentVersion[]  @relation("FileDocumentVersions")
+  dossierFiles      DossierFile[]      @relation("FileDossierFiles")
+  mediaAssets       MediaAsset[]       @relation("FileMediaAssets")
+  activityReports    YouthActivityReport[] @relation("FileActivityReports")
+  communicationContents CommunicationContent[] @relation("FileCommunicationContent")
+  finalDraft        AdministrativeDraft? @relation("FileFinalDraft")
+  report            Report?            @relation("FileReport")
+  subjectLists      SubjectList[]      @relation("FileSubjectLists")
+  processingJobs    DocumentProcessingJob[] @relation("DocumentProcessingJobs")
+  knowledgeSources  KnowledgeSource[]  @relation("FileKnowledgeSources")
+  correspondence    Correspondence[]   @relation("FileCorrespondence")
+  reconciliationJobsAsPrimary ReconciliationJob[] @relation("ReconciliationPrimaryFile")
+  reconciliationJobsAsComparison ReconciliationJob[] @relation("ReconciliationComparisonFile")
+
+  @@index([storageKey])
+  @@index([checksum])
+  @@index([departmentId])
+  @@index([sensitivityLevel])
+  @@index([accessScope])
+  @@index([createdAt])
+}
+
+model Document {
+  id            String   @id @unique
+  documentCode  String   @unique
+  title         String
+  documentType  String
+  departmentId  String
+  ownerUserId   String?
+  ownerAgentId  String?
+  status        String   @default("Draft")
+  currentVersion Int     @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  department Department @relation("DepartmentDocuments", fields: [departmentId], references: [id])
+  ownerUser    User?    @relation("UserOwnedDocuments", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  ownerAgent   Agent?   @relation("AgentOwnedDocuments", fields: [ownerAgentId], references: [id], onDelete: SetNull)
+
+  versions      DocumentVersion[] @relation("DocumentVersions")
+  permissions   DocumentPermission[] @relation("DocumentPermissions")
+  tags          DocumentTagRelation[] @relation("DocumentTags")
+
+  @@index([documentCode])
+  @@index([departmentId])
+  @@index([status])
+  @@index([documentType])
+}
+
+model DocumentVersion {
+  id             String   @id @unique
+  documentId     String
+  versionNumber  Int
+  fileId         String
+  contentHash    String?
+  changeSummary  String?
+  createdByUserId String?
+  createdByAgentId String?
+  createdAt      DateTime @default(now())
+
+  document    Document     @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Cascade)
+  file        File         @relation("FileDocumentVersions", fields: [fileId], references: [id], onDelete: Cascade)
+  createdByUser   User?      @relation("UserDocumentVersions", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdByAgent  Agent?     @relation("AgentDocumentVersions", fields: [createdByAgentId], references: [id], onDelete: SetNull)
+
+  @@index([documentId])
+  @@index([versionNumber])
+  @@unique([documentId, versionNumber])
+}
+
+model DocumentPermission {
+  id             String   @id @unique
+  documentId     String
+  principalType  String
+  principalId    String
+  permissionLevel String
+
+  document Document @relation("DocumentPermissions", fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@index([principalType, principalId])
+  @@unique([documentId, principalType, principalId])
+}
+
+model DocumentTag {
+  id   String @id @unique
+  name String @unique
+  color String? @default("#6B7280")
+
+  relations DocumentTagRelation[] @relation("DocumentTagRelations")
+
+  @@index([name])
+}
+
+model DocumentTagRelation {
+  id       String   @id @unique
+  documentId String
+  tagId      String
+
+  document Document @relation("DocumentTags", fields: [documentId], references: [id], onDelete: Cascade)
+  tag      DocumentTag @relation("DocumentTagRelations", fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, tagId])
+}
+
+model DocumentProcessingJob {
+  id             String   @id @unique
+  fileId         String
+  processingType String
+  status         String   @default("pending")
+  extractedText  String?
+  errorMessage   String?
+  createdAt      DateTime @default(now())
+  completedAt    DateTime?
+
+  file File @relation("DocumentProcessingJobs", fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([fileId])
+  @@index([status])
+  @@index([processingType])
+}
+
+// ---------------------------------------------------------------------------
+// 7.6 Knowledge Base
+// ---------------------------------------------------------------------------
+model KnowledgeSource {
+  id           String   @id @unique
+  title        String
+  departmentId String?
+  sourceType   String
+  fileId       String?
+  sourceUrl    String?
+  accessScope  String   @default("department")
+  status       String   @default("active")
+  createdAt    DateTime @default(now())
+
+  department Department? @relation("DepartmentKnowledgeSources", fields: [departmentId], references: [id])
+  file       File?   @relation("FileKnowledgeSources", fields: [fileId], references: [id], onDelete: SetNull)
+  chunks     KnowledgeChunk[] @relation("KnowledgeChunks")
+
+  @@index([departmentId])
+  @@index([accessScope])
+  @@index([status])
+  @@index([sourceType])
+}
+
+model KnowledgeChunk {
+  id             String   @id @unique
+  knowledgeSourceId String
+  chunkIndex     Int
+  content        String
+  embedding      String?
+  metadataJson   String?   @default("{}")
+
+  knowledgeSource KnowledgeSource @relation("KnowledgeChunks", fields: [knowledgeSourceId], references: [id], onDelete: Cascade)
+
+  @@index([knowledgeSourceId])
+}
+
+// ---------------------------------------------------------------------------
+// 7.7 Youth Union (Doan)
+// ---------------------------------------------------------------------------
+model YouthActivity {
+  id          String   @id @unique
+  title       String
+  description String?
+  activityType String
+  plannedDate DateTime?
+  location    String?
+  status      String   @default("Planned")
+  departmentId String
+
+  department Department @relation("DepartmentYouthActivities", fields: [departmentId], references: [id])
+  participants YouthParticipant[] @relation("ActivityParticipants")
+  reports     YouthActivityReport[] @relation("ActivityReports")
+
+  @@index([departmentId])
+  @@index([status])
+  @@index([plannedDate])
+}
+
+model YouthParticipant {
+  id                String   @id @unique
+  activityId        String
+  participantReference String
+  participationStatus String @default("Registered")
+
+  activity YouthActivity @relation("ActivityParticipants", fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@index([activityId])
+  @@index([participantReference])
+}
+
+model YouthActivityReport {
+  id           String   @id @unique
+  activityId   String
+  reportFileId String? @unique
+  summary      String?
+  createdAt    DateTime @default(now())
+
+  activity YouthActivity @relation("ActivityReports", fields: [activityId], references: [id], onDelete: Cascade)
+  reportFile File? @relation("FileActivityReports", fields: [reportFileId], references: [id], onDelete: SetNull)
+
+  @@index([activityId])
+}
+
+// ---------------------------------------------------------------------------
+// 7.8 Communications (Tuyen Truyen)
+// ---------------------------------------------------------------------------
+model CommunicationCampaign {
+  id          String   @id @unique
+  title       String
+  objective   String?
+  targetAudience String?
+  startDate   DateTime?
+  endDate     DateTime?
+  status      String   @default("Draft")
+  departmentId String
+
+  department Department @relation("DepartmentCampaigns", fields: [departmentId], references: [id])
+  content     CommunicationContent[] @relation("CampaignContent")
+  mediaAssets MediaAsset[] @relation("CampaignMediaAssets")
+
+  @@index([departmentId])
+  @@index([status])
+}
+
+model CommunicationContent {
+  id             String   @id @unique
+  campaignId     String?
+  title          String
+  contentType    String
+  body           String?
+  sourceFileId   String? @unique
+  status         String   @default("Draft")
+  version        Int      @default(1)
+  createdByAgentId String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  campaign   CommunicationCampaign? @relation("CampaignContent", fields: [campaignId], references: [id], onDelete: SetNull)
+  sourceFile File?   @relation("FileCommunicationContent", fields: [sourceFileId], references: [id], onDelete: SetNull)
+  createdByAgent Agent? @relation("AgentCommunicationContent", fields: [createdByAgentId], references: [id], onDelete: SetNull)
+
+  publishingRecords PublishingRecord[] @relation("ContentPublishingRecords")
+
+  @@index([campaignId])
+  @@index([status])
+  @@index([createdByAgentId])
+}
+
+model MediaAsset {
+  id               String   @id @unique
+  fileId           String
+  assetType        String
+  campaignId       String?
+  generationProvider String?
+  generationPrompt String?
+  approvalStatus   String   @default("Pending")
+  createdAt        DateTime @default(now())
+
+  file     File              @relation("FileMediaAssets", fields: [fileId], references: [id], onDelete: Cascade)
+  campaign CommunicationCampaign? @relation("CampaignMediaAssets", fields: [campaignId], references: [id], onDelete: SetNull)
+
+  @@index([fileId])
+  @@index([campaignId])
+  @@index([approvalStatus])
+}
+
+model PublishingRecord {
+  id             String   @id @unique
+  contentId      String
+  platform       String
+  publicationUrl String?
+  publishedAt    DateTime?
+  approvedByUserId String?
+  status         String   @default("Scheduled")
+
+  content   CommunicationContent @relation("ContentPublishingRecords", fields: [contentId], references: [id], onDelete: Cascade)
+  approvedByUser User? @relation("UserPublishingRecords", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([contentId])
+  @@index([status])
+  @@index([publishedAt])
+}
+
+// ---------------------------------------------------------------------------
+// 7.9 Dossier (Ho So Doi Tuong)
+// ---------------------------------------------------------------------------
+model Dossier {
+  id                 String   @id @unique
+  dossierCode        String   @unique
+  dossierCategory    String
+  displayName        String
+  status             String   @default("Mới tiếp nhận")
+  assignedUserId     String?
+  assignedAgentId    String?
+  departmentId       String?
+  sensitivityLevel   String   @default("Restricted")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  assignedUser User?   @relation("UserDossiers", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  assignedAgent Agent? @relation("AgentDossiers", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  department   Department? @relation("DepartmentDossiers", fields: [departmentId], references: [id])
+
+  personalData  DossierPersonalData[] @relation("DossierPersonalData")
+  files         DossierFile[] @relation("DossierFiles")
+  statusHistory DossierStatusHistory[] @relation("DossierStatusHistory")
+  subjectRecords SubjectListRecord[] @relation("DossierSubjectRecords")
+
+  @@index([dossierCode])
+  @@index([status])
+  @@index([sensitivityLevel])
+  @@index([assignedAgentId])
+  @@index([assignedUserId])
+}
+
+model DossierPersonalData {
+  id               String   @id @unique
+  dossierId        String   @unique
+  encryptedData    String
+  dataSchemaVersion Int     @default(1)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  dossier Dossier @relation("DossierPersonalData", fields: [dossierId], references: [id], onDelete: Cascade)
+
+  @@index([dossierId])
+}
+
+model DossierFile {
+  id             String   @id @unique
+  dossierId      String
+  fileId         String
+  documentType   String?
+  verificationStatus String @default("Unverified")
+
+  dossier Dossier @relation("DossierFiles", fields: [dossierId], references: [id], onDelete: Cascade)
+  file    File    @relation("FileDossierFiles", fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([dossierId])
+  @@index([fileId])
+  @@index([verificationStatus])
+}
+
+model DossierStatusHistory {
+  id                String   @id @unique
+  dossierId         String
+  previousStatus    String?
+  newStatus         String
+  changedByUserId   String?
+  changedByAgentId  String?
+  reason            String?
+  createdAt         DateTime @default(now())
+
+  dossier    Dossier    @relation("DossierStatusHistory", fields: [dossierId], references: [id], onDelete: Cascade)
+  changedByUser   User?   @relation("UserDossierStatusHistory", fields: [changedByUserId], references: [id], onDelete: SetNull)
+  changedByAgent  Agent?  @relation("AgentDossierStatusHistory", fields: [changedByAgentId], references: [id], onDelete: SetNull)
+
+  @@index([dossierId])
+  @@index([createdAt])
+}
+
+model SubjectList {
+  id           String   @id @unique
+  title        String
+  description  String?
+  departmentId String
+  sourceFileId String?
+  createdAt    DateTime @default(now())
+
+  department Department @relation("DepartmentSubjectLists", fields: [departmentId], references: [id])
+  sourceFile   File?   @relation("FileSubjectLists", fields: [sourceFileId], references: [id], onDelete: SetNull)
+  records      SubjectListRecord[] @relation("SubjectListRecords")
+
+  @@index([departmentId])
+}
+
+model SubjectListRecord {
+  id                String   @id @unique
+  subjectListId     String
+  dossierId         String?
+  sourceRowNumber   Int
+  normalizedData    String?   @default("{}")
+  reviewStatus      String   @default("Pending")
+  createdAt         DateTime @default(now())
+
+  subjectList SubjectList @relation("SubjectListRecords", fields: [subjectListId], references: [id], onDelete: Cascade)
+  dossier     Dossier?   @relation("DossierSubjectRecords", fields: [dossierId], references: [id], onDelete: SetNull)
+
+  @@index([subjectListId])
+  @@index([dossierId])
+  @@index([reviewStatus])
+}
+
+model ReconciliationJob {
+  id                   String   @id @unique
+  title                String
+  primaryFileId        String?
+  comparisonFileId     String?
+  matchingConfiguration String?   @default("{}")
+  status               String   @default("pending")
+  createdByUserId      String?
+  createdAt            DateTime @default(now())
+  completedAt          DateTime?
+
+  createdByUser User? @relation("UserReconciliationJobs", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  primaryFile   File? @relation("ReconciliationPrimaryFile", fields: [primaryFileId], references: [id])
+  comparisonFile File? @relation("ReconciliationComparisonFile", fields: [comparisonFileId], references: [id], onDelete: SetNull)
+  results         ReconciliationResult[] @relation("ReconciliationResults")
+
+  @@index([status])
+  @@index([createdByUserId])
+  @@index([createdAt])
+}
+
+model ReconciliationResult {
+  id                   String   @id @unique
+  reconciliationJobId  String
+  sourceSheet          String
+  sourceRow            Int
+  comparisonSheet      String?
+  comparisonRow        Int?
+  matchType            String
+  confidenceScore      Float?
+  differencesJson      String?   @default("{}")
+  reviewerStatus       String   @default("pending")
+  reviewerId           String?
+  createdAt            DateTime @default(now())
+
+  reconciliationJob ReconciliationJob @relation("ReconciliationResults", fields: [reconciliationJobId], references: [id], onDelete: Cascade)
+  reviewer          User?   @relation("UserReconciliationReviews", fields: [reviewerId], references: [id], onDelete: SetNull)
+
+  @@index([reconciliationJobId])
+  @@index([matchType])
+  @@index([reviewerStatus])
+  @@index([sourceSheet, sourceRow])
+}
+
+// ---------------------------------------------------------------------------
+// 7.10 Administrative (Hanh Chinh)
+// ---------------------------------------------------------------------------
+model Correspondence {
+  id                 String   @id @unique
+  referenceCode      String   @unique
+  direction          String   @default("INCOMING")
+  documentNumber     String?
+  issuingOrganization String?
+  recipient          String?
+  documentDate       DateTime?
+  receivedDate       DateTime?
+  subject            String
+  priority           String   @default("Normal")
+  deadline           DateTime?
+  status             String   @default("New")
+  departmentId       String
+  originalFileId     String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  department Department @relation("DepartmentCorrespondence", fields: [departmentId], references: [id])
+  originalFile   File?   @relation("FileCorrespondence", fields: [originalFileId], references: [id], onDelete: SetNull)
+  assignments    CorrespondenceAssignment[] @relation("CorrespondenceAssignments")
+  drafts         AdministrativeDraft[] @relation("CorrespondenceDraft")
+
+  @@index([referenceCode])
+  @@index([direction])
+  @@index([status])
+  @@index([departmentId])
+  @@index([deadline])
+  @@index([documentDate])
+}
+
+model CorrespondenceAssignment {
+  id                 String   @id @unique
+  correspondenceId   String
+  assignedUserId     String?
+  assignedAgentId    String?
+  assignedAt         DateTime @default(now())
+  deadline           DateTime?
+  status             String   @default("Assigned")
+
+  correspondence Correspondence @relation("CorrespondenceAssignments", fields: [correspondenceId], references: [id], onDelete: Cascade)
+  assignedUser   User?   @relation("UserCorrespondenceAssignments", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  assignedAgent  Agent?  @relation("AgentCorrespondenceAssignments", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+
+  @@index([correspondenceId])
+  @@index([assignedUserId])
+  @@index([assignedAgentId])
+  @@index([status])
+}
+
+model AdministrativeDraft {
+  id            String   @id @unique
+  title         String
+  documentType  String
+  content       String?
+  version       Int      @default(1)
+  status        String   @default("Draft")
+  correspondenceId String?
+  createdByAgentId String?
+  approvedByUserId String?
+  finalFileId   String? @unique
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  correspondence Correspondence? @relation("CorrespondenceDraft", fields: [correspondenceId], references: [id], onDelete: SetNull)
+  createdByAgent  Agent?   @relation("AgentDrafts", fields: [createdByAgentId], references: [id], onDelete: SetNull)
+  approvedByUser  User?   @relation("UserApprovedDrafts", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  finalFile       File?   @relation("FileFinalDraft", fields: [finalFileId], references: [id], onDelete: SetNull)
+
+  @@index([status])
+  @@index([createdByAgentId])
+  @@index([correspondenceId])
+  @@index([version])
+}
+
+model CalendarEvent {
+  id          String   @id @unique
+  title       String
+  description String?
+  eventType   String
+  startAt     DateTime
+  endAt       DateTime?
+  location    String?
+  departmentId String?
+  createdByUserId String
+  status      String   @default("Scheduled")
+  createdAt   DateTime @default(now())
+
+  createdByUser User @relation("UserCalendarEvents", fields: [createdByUserId], references: [id])
+  department  Department? @relation("DepartmentCalendarEvents", fields: [departmentId], references: [id])
+
+  @@index([startAt, endAt])
+  @@index([departmentId])
+  @@index([status])
+  @@index([createdByUserId])
+}
+
+model Report {
+  id            String   @id @unique
+  title         String
+  reportType    String
+  departmentId  String?
+  periodStart   DateTime?
+  periodEnd     DateTime?
+  generatedFileId String? @unique
+  status        String   @default("Generated")
+  createdByAgentId String?
+  approvedByUserId String?
+  createdAt     DateTime @default(now())
+
+  generatedFile File?   @relation("FileReport", fields: [generatedFileId], references: [id], onDelete: SetNull)
+  createdByAgent Agent? @relation("AgentReports", fields: [createdByAgentId], references: [id], onDelete: SetNull)
+  approvedByUser User?  @relation("UserApprovedReports", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  department   Department? @relation("DepartmentReports", fields: [departmentId], references: [id])
+
+  @@index([reportType])
+  @@index([departmentId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// 7.11 Audit & System Operations
+// ---------------------------------------------------------------------------
+model AuditLog {
+  id             String   @id @unique
+  actorType      String
+  actorId        String
+  departmentId   String?
+  action         String
+  resourceType   String
+  resourceId     String?
+  result         String
+  ipAddress      String?
+  metadataRedacted String?  @default("{}")
+  createdAt      DateTime @default(now())
+
+  @@index([actorType, actorId])
+  @@index([departmentId])
+  @@index([action])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+}
+
+model Notification {
+  id             String   @id @unique
+  recipientUserId   String?
+  recipientAgentId  String?
+  title          String
+  message        String
+  notificationType String
+  readAt         DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([recipientUserId])
+  @@index([recipientAgentId])
+  @@index([notificationType])
+  @@index([readAt])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  id      String @id @unique
+  settingKey String @unique
+  settingValue String
+  updatedByUserId String?
+  updatedAt   DateTime @default(now())
+
+  @@index([settingKey])
+}
+
+model ScheduledJob {
+  id          String   @id @unique
+  jobType     String
+  configuration String?   @default("{}")
+  status      String   @default("active")
+  nextRunAt   DateTime?
+  lastRunAt   DateTime?
+
+  @@index([jobType])
+  @@index([status])
+  @@index([nextRunAt])
+}
+
+model AiUsageRecord {
+  id           String   @id @unique
+  agentId      String
+  provider     String
+  model        String
+  inputTokens  Int
+  outputTokens Int
+  estimatedCost Float
+  taskId       String?
+  createdAt    DateTime @default(now())
+
+  agent Agent @relation("AgentAiUsage", fields: [agentId], references: [id], onDelete: Cascade)
+  task  Task? @relation("TaskAiUsage", fields: [taskId], references: [id], onDelete: SetNull)
+
+  @@index([agentId])
+  @@index([provider])
+  @@index([createdAt])
+  @@index([taskId])
+}
